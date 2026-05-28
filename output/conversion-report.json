@@ -1,0 +1,18 @@
+{
+  "timestamp": "2026-05-28T14:43:01.376Z",
+  "options": {
+    "input": "./apis",
+    "output": "./output",
+    "format": "yaml",
+    "validate": false,
+    "failFast": false,
+    "singleFile": "./examples/apis/orders-api.raml"
+  },
+  "results": {
+    "success": [
+      "./examples/apis/orders-api.raml"
+    ],
+    "warnings": [],
+    "failed": []
+  }
+}

@@ -12,6 +12,7 @@
  *   --validate        Validar RAML antes de converter
  *   --fail-fast       Parar ao primeiro erro
  *   --file <path>     Converter um único ficheiro
+ *   --no-externalize  Não extrair components para ficheiros externos
  *
  * Exemplos:
  *   node convert.js
@@ -23,6 +24,8 @@
 
 const fs   = require('fs');
 const path = require('path');
+const yaml = require('js-yaml');
+const { externalizeSpec } = require('./oas-externalize');
 
 // ── Parsing de argumentos ────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -33,6 +36,7 @@ const opts = {
   validate: args.includes('--validate'),
   failFast: args.includes('--fail-fast'),
   singleFile: getArg('--file', null),
+  externalize: !args.includes('--no-externalize'),
 };
 
 function getArg(flag, def) {
@@ -71,6 +75,7 @@ async function main() {
   console.log(`📁 Output: ${opts.output}`);
   console.log(`📄 Formato: ${opts.format.toUpperCase()}`);
   console.log(`🔍 Validação: ${opts.validate ? 'sim' : 'não'}`);
+  console.log(`📦 Externalizar components: ${opts.externalize ? 'sim' : 'não'}`);
   console.log(`📝 Ficheiros encontrados: ${files.length}\n`);
 
   ensureDir(opts.output);
@@ -113,11 +118,28 @@ async function convertFile(wap, filePath) {
     // 4. Gera OAS 3.0
     const oasString = await wap.oas30.generateString(resolved);
 
-    // 5. Persiste
-    fs.writeFileSync(outFile, oasString, 'utf8');
+    // 5. Aplica reusabilidade (dedup para components/$ref)
+    const oasDoc = parseOasString(oasString);
+    const reuseStats = applyReusability(oasDoc);
 
-    results.success.push(filePath);
-    process.stdout.write(`✅  → ${path.relative(process.cwd(), outFile)}\n`);
+    // 6. Persiste (APIs completas → pasta com components externos)
+    if (opts.externalize && oasDoc.paths) {
+      const extStats = externalizeSpec(oasDoc, {
+        apiName: name,
+        outputDir: opts.output,
+        format: opts.format,
+      });
+      results.success.push(filePath);
+      process.stdout.write(
+        `✅  → ${path.relative(process.cwd(), extStats.mainFile)} ` +
+        `(reuse: ${reuseStats.replaced}, files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
+      );
+    } else {
+      const outputString = serializeOas(oasDoc, opts.format);
+      fs.writeFileSync(outFile, outputString, 'utf8');
+      results.success.push(filePath);
+      process.stdout.write(`✅  → ${path.relative(process.cwd(), outFile)} (reuse: ${reuseStats.replaced} refs)\n`);
+    }
 
   } catch (err) {
     results.failed.push({ file: filePath, error: err.message });
@@ -189,6 +211,233 @@ function printSummary() {
   console.log('══════════════════════════════════════════\n');
 
   if (results.failed.length > 0) process.exit(1);
+}
+
+function serializeOas(doc, format) {
+  if (format === 'json') {
+    return JSON.stringify(doc, null, 2);
+  }
+  return yaml.dump(doc, { noRefs: true, lineWidth: 120 });
+}
+
+function parseOasString(oasString) {
+  try {
+    return JSON.parse(oasString);
+  } catch {
+    throw new Error('Output OAS não está em JSON válido; não foi possível aplicar reusabilidade.');
+  }
+}
+
+function applyReusability(spec) {
+  if (!spec || typeof spec !== 'object') return { extracted: 0, replaced: 0 };
+
+  spec.components = spec.components || {};
+  spec.components.schemas = spec.components.schemas || {};
+  spec.components.parameters = spec.components.parameters || {};
+  spec.components.requestBodies = spec.components.requestBodies || {};
+  spec.components.responses = spec.components.responses || {};
+
+  let extracted = 0;
+  let replaced = 0;
+
+  // 1) schemas inline (request/response/parameters) -> components.schemas
+  const schemaNodes = collectInlineSchemas(spec);
+  const schemaResult = extractByFingerprint({
+    entries: schemaNodes,
+    target: spec.components.schemas,
+    minRefs: 2,
+    buildName: (node, idx) => {
+      const preferred = sanitizeName(node.value.title);
+      return preferred || `InlineSchema${idx}`;
+    },
+    makeRef: name => ({ $ref: `#/components/schemas/${name}` }),
+  });
+  extracted += schemaResult.extracted;
+  replaced += schemaResult.replaced;
+
+  // 2) parâmetros inline -> components.parameters
+  const paramNodes = collectInlineParameters(spec);
+  const paramResult = extractByFingerprint({
+    entries: paramNodes,
+    target: spec.components.parameters,
+    minRefs: 2,
+    buildName: (node, idx) => {
+      const p = node.value || {};
+      const base = sanitizeName(`${p.in || 'param'}-${p.name || 'unknown'}`);
+      return base || `InlineParameter${idx}`;
+    },
+    makeRef: name => ({ $ref: `#/components/parameters/${name}` }),
+  });
+  extracted += paramResult.extracted;
+  replaced += paramResult.replaced;
+
+  // 3) request bodies inline -> components.requestBodies
+  const requestBodyNodes = collectInlineRequestBodies(spec);
+  const requestResult = extractByFingerprint({
+    entries: requestBodyNodes,
+    target: spec.components.requestBodies,
+    minRefs: 2,
+    buildName: (_node, idx) => `InlineRequestBody${idx}`,
+    makeRef: name => ({ $ref: `#/components/requestBodies/${name}` }),
+  });
+  extracted += requestResult.extracted;
+  replaced += requestResult.replaced;
+
+  // 4) responses inline -> components.responses
+  const responseNodes = collectInlineResponses(spec);
+  const responseResult = extractByFingerprint({
+    entries: responseNodes,
+    target: spec.components.responses,
+    minRefs: 2,
+    buildName: (_node, idx) => `InlineResponse${idx}`,
+    makeRef: name => ({ $ref: `#/components/responses/${name}` }),
+  });
+  extracted += responseResult.extracted;
+  replaced += responseResult.replaced;
+
+  return { extracted, replaced };
+}
+
+function collectInlineSchemas(spec) {
+  const nodes = [];
+
+  walk(spec, (value, parent, key) => {
+    if (!parent || key !== 'schema') return;
+    if (!isInlineObject(value)) return;
+    nodes.push({ parent, key, value });
+  });
+
+  return nodes;
+}
+
+function collectInlineParameters(spec) {
+  const nodes = [];
+  forEachOperation(spec, (_opPath, _method, op, pathItem) => {
+    (pathItem.parameters || []).forEach((p, idx) => {
+      if (isInlineObject(p)) nodes.push({ parent: pathItem.parameters, key: idx, value: p });
+    });
+    (op.parameters || []).forEach((p, idx) => {
+      if (isInlineObject(p)) nodes.push({ parent: op.parameters, key: idx, value: p });
+    });
+  });
+  return nodes;
+}
+
+function collectInlineRequestBodies(spec) {
+  const nodes = [];
+  forEachOperation(spec, (_opPath, _method, op) => {
+    if (isInlineObject(op.requestBody)) {
+      nodes.push({ parent: op, key: 'requestBody', value: op.requestBody });
+    }
+  });
+  return nodes;
+}
+
+function collectInlineResponses(spec) {
+  const nodes = [];
+  forEachOperation(spec, (_opPath, _method, op) => {
+    Object.entries(op.responses || {}).forEach(([status, response]) => {
+      if (isInlineObject(response)) {
+        nodes.push({ parent: op.responses, key: status, value: response });
+      }
+    });
+  });
+  return nodes;
+}
+
+function extractByFingerprint({ entries, target, minRefs, buildName, makeRef }) {
+  const map = new Map();
+  const existingNames = new Set(Object.keys(target));
+  let extracted = 0;
+  let replaced = 0;
+  let nameIndex = 1;
+
+  entries.forEach(entry => {
+    const fp = fingerprint(entry.value);
+    if (!map.has(fp)) map.set(fp, []);
+    map.get(fp).push(entry);
+  });
+
+  for (const group of map.values()) {
+    if (group.length < minRefs) continue;
+
+    const sample = group[0];
+    const preferred = buildName(sample, nameIndex++);
+    const name = uniqueName(preferred, existingNames);
+    existingNames.add(name);
+    target[name] = deepClone(sample.value);
+    extracted++;
+
+    group.forEach(node => {
+      node.parent[node.key] = makeRef(name);
+      replaced++;
+    });
+  }
+
+  return { extracted, replaced };
+}
+
+function forEachOperation(spec, fn) {
+  const methods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'];
+  for (const [opPath, pathItem] of Object.entries(spec.paths || {})) {
+    for (const method of methods) {
+      const op = pathItem[method];
+      if (op) fn(opPath, method, op, pathItem);
+    }
+  }
+}
+
+function walk(value, visitor, parent = null, key = null) {
+  visitor(value, parent, key);
+  if (Array.isArray(value)) {
+    value.forEach((child, idx) => walk(child, visitor, value, idx));
+    return;
+  }
+  if (value && typeof value === 'object') {
+    Object.entries(value).forEach(([k, v]) => walk(v, visitor, value, k));
+  }
+}
+
+function isInlineObject(obj) {
+  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && !obj.$ref);
+}
+
+function fingerprint(obj) {
+  return JSON.stringify(sortKeys(obj));
+}
+
+function sortKeys(obj) {
+  if (Array.isArray(obj)) return obj.map(sortKeys);
+  if (obj && typeof obj === 'object') {
+    return Object.fromEntries(
+      Object.keys(obj).sort().map(k => [k, sortKeys(obj[k])])
+    );
+  }
+  return obj;
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function sanitizeName(str) {
+  if (!str || typeof str !== 'string') return '';
+  const clean = str
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1)))
+    .join('');
+  if (!clean) return '';
+  return clean[0].toUpperCase() + clean.slice(1);
+}
+
+function uniqueName(base, existing) {
+  const initial = base || 'InlineComponent';
+  if (!existing.has(initial)) return initial;
+  let i = 2;
+  while (existing.has(`${initial}${i}`)) i++;
+  return `${initial}${i}`;
 }
 
 main().catch(err => {

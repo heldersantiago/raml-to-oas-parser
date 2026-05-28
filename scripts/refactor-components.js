@@ -232,9 +232,28 @@ function findOasFiles(dir) {
   if (!fs.existsSync(dir)) {
     console.error(`❌  Directório não encontrado: ${dir}`); process.exit(1);
   }
-  return fs.readdirSync(dir)
-    .filter(f => (f.endsWith('.yaml') || f.endsWith('.json')) && !f.startsWith('conversion-report'))
-    .map(f => path.join(dir, f));
+  const files = [];
+
+  function walk(current) {
+    for (const entry of fs.readdirSync(current)) {
+      const full = path.join(current, entry);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) {
+        if (entry === '_shared' || entry === 'components') continue;
+        walk(full);
+      } else if (
+        (entry === 'openapi.yaml' || entry === 'openapi.json') ||
+        ((entry.endsWith('.yaml') || entry.endsWith('.json')) &&
+          !entry.startsWith('conversion-report') &&
+          !full.includes(`${path.sep}components${path.sep}`))
+      ) {
+        files.push(full);
+      }
+    }
+  }
+
+  walk(dir);
+  return files;
 }
 
 main().catch(err => {

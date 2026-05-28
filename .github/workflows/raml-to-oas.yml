@@ -60,15 +60,9 @@ jobs:
             --format yaml \
             --validate
 
-      - name: Refactor — extrair components duplicados
-        run: |
-          node scripts/refactor-components.js \
-            --input ${{ env.OUTPUT_DIR }} \
-            --min-refs 2
-
       - name: Linting OAS com Spectral
         run: |
-          spectral lint "${{ env.OUTPUT_DIR }}/*.yaml" \
+          spectral lint "${{ env.OUTPUT_DIR }}/**/openapi.yaml" \
             --ruleset spectral/.spectral.yaml \
             --format github-actions \
             --fail-severity error
