@@ -1,0 +1,189 @@
+# .github/workflows/raml-to-oas.yml
+#
+# Pipeline completo: RAML → OAS 3.0 + refactor + validação Spectral
+#
+# Gatilhos:
+#   - Push/PR com mudanças em ficheiros .raml
+#   - Dispatch manual (workflow_dispatch)
+#
+# Segredos necessários (Settings → Secrets and variables → Actions):
+#   APIMATIC_AUTH — token da APIMatic (opcional: só para o job apimatic)
+
+name: RAML to OAS Migration Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'apis/**/*.raml'
+      - 'apis/**/*.yaml'
+  pull_request:
+    paths:
+      - 'apis/**/*.raml'
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: 'Converter todos os ficheiros (não só os alterados)'
+        required: false
+        default: 'false'
+
+env:
+  NODE_VERSION: '18'
+  OUTPUT_DIR: './oas-output'
+
+jobs:
+  # ── Job 1: Conversão com webapi-parser (gratuito, sem dependência externa) ──
+  convert-webapi-parser:
+    name: Converter RAML → OAS (webapi-parser)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Instalar dependências
+        run: |
+          npm install webapi-parser js-yaml
+          npm install -g @stoplight/spectral-cli
+
+      - name: Converter RAML → OAS 3.0
+        run: |
+          node scripts/convert.js \
+            --input ./apis \
+            --output ${{ env.OUTPUT_DIR }} \
+            --format yaml \
+            --validate
+
+      - name: Refactor — extrair components duplicados
+        run: |
+          node scripts/refactor-components.js \
+            --input ${{ env.OUTPUT_DIR }} \
+            --min-refs 2
+
+      - name: Linting OAS com Spectral
+        run: |
+          spectral lint "${{ env.OUTPUT_DIR }}/*.yaml" \
+            --ruleset spectral/.spectral.yaml \
+            --format github-actions \
+            --fail-severity error
+        continue-on-error: false  # falha o pipeline se houver erros
+
+      - name: Upload artefactos OAS
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: oas-specs-webapi-parser
+          path: |
+            ${{ env.OUTPUT_DIR }}/**/*.yaml
+            ${{ env.OUTPUT_DIR }}/conversion-report.json
+          retention-days: 30
+
+      - name: Publicar relatório de conversão no PR
+        uses: actions/github-script@v7
+        if: github.event_name == 'pull_request'
+        with:
+          script: |
+            const fs = require('fs');
+            const report = JSON.parse(
+              fs.readFileSync('${{ env.OUTPUT_DIR }}/conversion-report.json', 'utf8')
+            );
+            const { success, warnings, failed } = report.results;
+            const body = [
+              '### 📋 Resultado da conversão RAML → OAS',
+              `- ✅ Sucesso: **${success.length}**`,
+              `- ⚠️ Com avisos: **${warnings.length}**`,
+              `- ❌ Falhas: **${failed.length}**`,
+              failed.length > 0
+                ? '\n**Ficheiros com erro:**\n' + failed.map(f => `- \`${f.file}\`: ${f.error}`).join('\n')
+                : '',
+            ].join('\n');
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body,
+            });
+
+  # ── Job 2: Conversão com APIMatic (melhor qualidade, requer token) ──────────
+  convert-apimatic:
+    name: Converter RAML → OAS (APIMatic)
+    runs-on: ubuntu-latest
+    # Só corre se o segredo existir
+    if: ${{ secrets.APIMATIC_AUTH != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Criar ZIP com todos os ficheiros RAML
+        run: zip -r apis.zip apis/
+
+      - name: APIMatic Transformer
+        uses: apimatic/apimatic-transformer-action@v1.0
+        id: transform
+        with:
+          auth: ${{ secrets.APIMATIC_AUTH }}
+          inputFile: 'apis.zip'
+          exportFormat: 'openapi3'
+
+      - name: Mover output APIMatic
+        run: |
+          mkdir -p oas-apimatic
+          cp "${{ steps.transform.outputs.specfile }}" ./oas-apimatic/
+
+      - name: Setup Node.js para Spectral
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Instalar Spectral
+        run: npm install -g @stoplight/spectral-cli
+
+      - name: Linting OAS (output APIMatic)
+        run: |
+          spectral lint "./oas-apimatic/*.yaml" \
+            --ruleset spectral/.spectral.yaml \
+            --format github-actions \
+            --fail-severity error
+        continue-on-error: true  # APIMatic output pode ter avisos esperados
+
+      - name: Upload artefactos APIMatic
+        uses: actions/upload-artifact@v4
+        with:
+          name: oas-specs-apimatic
+          path: oas-apimatic/
+          retention-days: 30
+
+  # ── Job 3: Comparação dos dois outputs (só se ambos correram) ───────────────
+  compare-outputs:
+    name: Comparar outputs (webapi-parser vs APIMatic)
+    runs-on: ubuntu-latest
+    needs: [convert-webapi-parser, convert-apimatic]
+    if: always() && needs.convert-webapi-parser.result == 'success' && needs.convert-apimatic.result == 'success'
+
+    steps:
+      - name: Download artefacto webapi-parser
+        uses: actions/download-artifact@v4
+        with:
+          name: oas-specs-webapi-parser
+          path: ./compare/webapi
+
+      - name: Download artefacto APIMatic
+        uses: actions/download-artifact@v4
+        with:
+          name: oas-specs-apimatic
+          path: ./compare/apimatic
+
+      - name: Listar diferenças de ficheiros
+        run: |
+          echo "=== Ficheiros webapi-parser ==="
+          ls ./compare/webapi/
+          echo ""
+          echo "=== Ficheiros APIMatic ==="
+          ls ./compare/apimatic/

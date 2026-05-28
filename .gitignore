@@ -1,0 +1,13 @@
+/node_modules
+/oas-output
+apis/
+/spectral
+/package-lock.json
+/package.json
+README.md
+/LICENSE
+/CONTRIBUTING.md
+/CODE_OF_CONDUCT.md
+/SECURITY.md
+/CHANGELOG.md
+/CONTRIBUTORS.md
