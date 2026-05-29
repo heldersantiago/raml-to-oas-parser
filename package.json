@@ -1,0 +1,28 @@
+{
+  "name": "raml-to-oas-toolkit",
+  "version": "1.0.0",
+  "description": "Toolkit de migração RAML 1.0 → OAS 3.0",
+  "scripts": {
+    "convert": "node scripts/convert.js --input ./apis --output ./oas-output --validate --format yaml",
+    "convert:single": "node scripts/convert.js --file",
+    "refactor": "node scripts/refactor-components.js --input ./oas-output",
+    "refactor:dry": "node scripts/refactor-components.js --input ./oas-output --dry-run",
+    "externalize": "node scripts/oas-externalize.js",
+    "lint": "spectral lint './oas-output/**/openapi.yaml' --ruleset spectral/.spectral.yaml",
+    "lint:warn": "spectral lint './oas-output/**/openapi.yaml' --ruleset spectral/.spectral.yaml --fail-severity warn",
+    "download:anypoint": "node scripts/download-anypoint-project.js",
+    "upload:anypoint": "node scripts/upload-anypoint-project.js",
+    "pipeline": "npm run download:anypoint && npm run convert && npm run upload:anypoint && npm run lint",
+    "validate:raml": "node -e \"const w=require('webapi-parser').WebApiParser; w.raml10.validate('file://'+process.argv[1]).then(r=>console.log(r.toString()))\" --"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "webapi-parser": "^0.5.0"
+  },
+  "devDependencies": {
+    "@stoplight/spectral-cli": "^6.14.0"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}

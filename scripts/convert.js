@@ -123,6 +123,7 @@ async function convertFile(wap, filePath) {
     const oasDoc = parseOasString(oasString);
     const securityStats = resolveSecuritySchemes(oasDoc, abs);
     const reuseStats = applyReusability(oasDoc);
+    const lintStats = applyLintFixes(oasDoc);
 
     // 6. Persiste (APIs completas → pasta com components externos)
     if (opts.externalize && oasDoc.paths) {
@@ -135,7 +136,7 @@ async function convertFile(wap, filePath) {
       process.stdout.write(
         `✅  → ${path.relative(process.cwd(), extStats.mainFile)} ` +
         `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, ` +
-        `files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
+        `lint: ${lintStats.fixed}, files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
       );
     } else {
       const outputString = serializeOas(oasDoc, opts.format);
@@ -143,7 +144,7 @@ async function convertFile(wap, filePath) {
       results.success.push(filePath);
       process.stdout.write(
         `✅  → ${path.relative(process.cwd(), outFile)} ` +
-        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added})\n`
+        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, lint: ${lintStats.fixed})\n`
       );
     }
 
@@ -302,6 +303,129 @@ function applyReusability(spec) {
   replaced += responseResult.replaced;
 
   return { extracted, replaced };
+}
+
+function applyLintFixes(spec) {
+  let fixed = 0;
+  fixed += fixServerVariableDefaults(spec);
+  fixed += fixOperationIds(spec);
+  return { fixed };
+}
+
+function fixServerVariableDefaults(spec) {
+  let fixed = 0;
+
+  for (const server of spec.servers || []) {
+    for (const [name, variable] of Object.entries(server.variables || {})) {
+      if (!Array.isArray(variable.enum) || variable.enum.length === 0) continue;
+
+      const current = variable.default;
+      if (current && variable.enum.includes(current)) continue;
+
+      variable.default = pickServerVariableDefault(name, variable.enum);
+      fixed++;
+    }
+  }
+
+  return fixed;
+}
+
+function pickServerVariableDefault(name, enumValues) {
+  if (name === 'env') {
+    return enumValues.find(v => /dev/i.test(v)) || enumValues[0];
+  }
+  if (name === 'appName') {
+    return enumValues.find(v => /-d$/i.test(v)) || enumValues[0];
+  }
+  return enumValues[0];
+}
+
+function fixOperationIds(spec) {
+  let fixed = 0;
+  const used = new Set();
+
+  forEachOperation(spec, (opPath, method, op) => {
+    const current = op.operationId;
+    const valid = typeof current === 'string' && current.trim() && isValidOperationId(current);
+
+    if (valid) {
+      const unique = uniqueOperationId(current.trim(), used);
+      if (unique !== current) {
+        op.operationId = unique;
+        fixed++;
+      }
+      return;
+    }
+
+    const generated = uniqueOperationId(
+      sanitizeOperationId(current, opPath, method),
+      used
+    );
+    op.operationId = generated;
+    fixed++;
+  });
+
+  return fixed;
+}
+
+function isValidOperationId(id) {
+  return /^[a-zA-Z0-9._-]+$/.test(id);
+}
+
+function sanitizeOperationId(id, opPath, method) {
+  if (typeof id === 'string' && id.trim() && isValidOperationId(id.trim())) {
+    return id.trim()[0].toLowerCase() + id.trim().slice(1);
+  }
+
+  if (typeof id === 'string' && id.trim()) {
+    const words = id
+      .replace(/[^a-zA-Z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    if (words.length > 0) {
+      const camel = words
+        .map((word, index) => {
+          const clean = word.replace(/[^a-zA-Z0-9]/g, '');
+          if (!clean) return '';
+          if (index === 0) return clean[0].toLowerCase() + clean.slice(1);
+          return clean[0].toUpperCase() + clean.slice(1);
+        })
+        .join('');
+      if (camel) return camel;
+    }
+  }
+
+  return operationIdFromPath(opPath, method);
+}
+
+function operationIdFromPath(opPath, method) {
+  const segments = opPath
+    .split('/')
+    .filter(Boolean)
+    .map(segment => segment.replace(/[{}]/g, ''))
+    .map(segment => sanitizeName(segment))
+    .filter(Boolean);
+
+  const body = segments.join('');
+  const prefix = method.toLowerCase();
+  if (!body) return `${prefix}Operation`;
+  return prefix + body[0].toUpperCase() + body.slice(1);
+}
+
+function uniqueOperationId(base, used) {
+  const initial = base || 'operation';
+  if (!used.has(initial)) {
+    used.add(initial);
+    return initial;
+  }
+
+  let i = 2;
+  while (used.has(`${initial}${i}`)) i++;
+  const unique = `${initial}${i}`;
+  used.add(unique);
+  return unique;
 }
 
 function collectInlineSchemas(spec) {

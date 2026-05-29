@@ -1,0 +1,137 @@
+# .spectral.yaml
+# Ruleset Spectral — validação OAS pós-migração de RAML
+#
+# Instalar: npm install -g @stoplight/spectral-cli
+# Usar:     spectral lint ./output/*.yaml --ruleset .spectral.yaml
+#
+# Referência: https://docs.stoplight.io/docs/spectral/
+
+extends:
+  - "spectral:oas"   # regras oficiais OAS recomendadas (base)
+
+rules:
+
+  # ── Regras obrigatórias para qualidade pós-migração ───────────────────────
+
+  # Todos os schemas devem ter description (frequentemente perdida na conversão)
+  oas3-schema-description:
+    description: "Schemas devem ter campo 'description'"
+    message: "Schema '{{path}}' está sem description — adicionar contexto"
+    severity: warn
+    given: "$.components.schemas[*]"
+    then:
+      field: description
+      function: truthy
+
+  # Operações devem ter summary (trait titles do RAML frequentemente perdem-se)
+  oas3-operation-summary:
+    description: "Operações devem ter summary"
+    message: "Operação {{path}} sem summary — preencher com descrição curta"
+    severity: warn
+    given: "$.paths[*][get,post,put,patch,delete,head,options]"
+    then:
+      field: summary
+      function: truthy
+
+  # operationId obrigatório — essencial para code generation
+  oas3-operation-id:
+    description: "operationId obrigatório em todas as operações"
+    message: "Operação {{path}} sem operationId — necessário para geração de código"
+    severity: error
+    given: "$.paths[*][get,post,put,patch,delete]"
+    then:
+      field: operationId
+      function: truthy
+
+  # Regra base do Spectral para operationId único (forçar severidade error)
+  operation-operationId-unique: error
+
+  # Responses 2xx obrigatórias
+  oas3-response-success-required:
+    description: "Operações devem ter pelo menos uma response 2xx"
+    message: "{{path}} não tem response de sucesso (2xx)"
+    severity: error
+    given: "$.paths[*][get,post,put,patch,delete]"
+    then:
+      field: responses
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          minProperties: 1
+
+  # Tags obrigatórias (para agrupamento na documentação)
+  oas3-operation-tags:
+    description: "Operações devem ter pelo menos uma tag"
+    message: "{{path}} sem tags — necessário para organização da documentação"
+    severity: warn
+    given: "$.paths[*][get,post,put,patch,delete]"
+    then:
+      field: tags
+      function: truthy
+
+  # Evitar $ref inline apontando para nada (bug comum de conversão)
+  oas3-no-empty-ref:
+    description: "Referências $ref não devem estar vazias"
+    message: "Referência $ref vazia encontrada em {{path}}"
+    severity: error
+    given: "$..$ref"
+    then:
+      function: truthy
+
+  # Content-type em request bodies (frequentemente perdido na conversão de RAML)
+  oas3-request-body-content:
+    description: "Request body deve especificar content type"
+    message: "requestBody em {{path}} sem campo 'content'"
+    severity: error
+    given: "$.paths[*][post,put,patch].requestBody"
+    then:
+      field: content
+      function: truthy
+
+  # Schemas em parâmetros obrigatórios
+  oas3-parameter-schema:
+    description: "Parâmetros devem ter schema definido"
+    message: "Parâmetro '{{path}}' sem schema"
+    severity: warn
+    given: "$.paths[*][*].parameters[*]"
+    then:
+      field: schema
+      function: truthy
+
+  # Evitar schemas sem type (muito comum após achating de traits RAML)
+  oas3-schema-type:
+    description: "Schemas em components devem ter type definido"
+    message: "Schema '{{path}}' sem type — possível perda na conversão de RAML"
+    severity: warn
+    given: "$.components.schemas[*]"
+    then:
+      field: type
+      function: truthy
+
+  # Contact info obrigatório (boa prática)
+  oas3-info-contact:
+    description: "Especificação deve ter contact info"
+    message: "info.contact não definido — preencher com dados do equipa"
+    severity: info
+    given: "$.info"
+    then:
+      field: contact
+      function: truthy
+
+  # Versão semântica válida
+  oas3-info-version-semver:
+    description: "Versão deve seguir semver (ex: 1.0.0)"
+    message: "info.version '{{value}}' não segue formato semver"
+    severity: warn
+    given: "$.info.version"
+    then:
+      function: pattern
+      functionOptions:
+        match: "^[0-9]+\\.[0-9]+\\.[0-9]"
+
+  # ── Regras desactivadas da base (muito restritivas para migração) ──────────
+  # Desactivar regras que geram falsos positivos durante a migração
+  # Reactivar progressivamente à medida que os ficheiros são revistos
+
+  # oas3-api-servers: off   # descomente se não quiser validar servers
