@@ -303,6 +303,10 @@ function planComponentFiles(components, apiRoot, sharedRoot, registry, stats) {
       if (definition.$ref && !String(definition.$ref).startsWith('#/components/')) continue;
 
       const item = { section, name, definition: deepClone(definition) };
+
+      // Cross-component #/components/* refs must stay in openapi.yaml so tools resolve them from the root document.
+      if (hasInternalComponentRef(item.definition)) continue;
+
       const fp = fingerprint(item.definition);
       const registryKey = `${item.section}::${fp}`;
 
@@ -338,12 +342,57 @@ function planComponentFiles(components, apiRoot, sharedRoot, registry, stats) {
 function writeComponentFiles(assignments, components, apiRoot, sharedRoot, pathMap, stats) {
   for (const item of assignments) {
     ensureDir(path.dirname(item.fileAbs));
-    const fromFile = toPosix(path.relative(apiRoot, item.fileAbs));
-    const internalMap = buildInternalRefMap(components, apiRoot, sharedRoot, fromFile, pathMap);
-    const body = rewriteRefsForFile(item.definition, fromFile, internalMap);
+    const isShared = item.fileAbs.startsWith(path.normalize(sharedRoot) + path.sep);
+    let body = deepClone(item.definition);
+
+    if (!isShared) {
+      const fromFile = toPosix(path.relative(apiRoot, item.fileAbs));
+      const internalMap = buildInternalRefMap(apiRoot, fromFile, pathMap);
+      body = rewriteRefsForFile(body, internalMap);
+    }
+
     writeDocument(item.fileAbs, body, 'yaml');
     stats.filesWritten++;
   }
+}
+
+function hasInternalComponentRef(definition) {
+  let found = false;
+  walk(definition, (_value, parent, key) => {
+    if (found) return;
+    if (key === '$ref' && typeof parent[key] === 'string' && parent[key].startsWith('#/components/')) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function buildInternalRefMap(apiRoot, refBase, pathMap) {
+  const map = {};
+  for (const [canonical, target] of Object.entries(pathMap)) {
+    map[canonical] = refRelativeResolved(apiRoot, refBase, target);
+  }
+  return map;
+}
+
+function rewriteRefsForFile(obj, internalMap) {
+  walk(obj, (value, parent, key) => {
+    if (key !== '$ref' || typeof value !== 'string') return;
+    if (value.startsWith('#/components/')) {
+      parent[key] = internalMap[value] || value;
+    }
+  });
+  return obj;
+}
+
+function refRelativeResolved(apiRoot, refBase, toFile) {
+  const fromDir = refBase === '.'
+    ? apiRoot
+    : path.dirname(path.resolve(apiRoot, refBase));
+  const toAbs = path.resolve(apiRoot, toFile);
+  let rel = toPosix(path.relative(fromDir, toAbs));
+  if (!rel.startsWith('.')) rel = `./${rel}`;
+  return rel;
 }
 
 function shouldPromoteToShared(item) {
@@ -351,33 +400,6 @@ function shouldPromoteToShared(item) {
   if (item.section === 'responses' && (item.name.startsWith('Error') || item.name === 'ReadinessProbeOk')) return true;
   if (item.section === 'parameters' && item.name.startsWith('Header')) return true;
   return false;
-}
-
-function buildInternalRefMap(components, apiRoot, sharedRoot, fromFile, pathMap) {
-  const map = {};
-  for (const section of COMPONENT_SECTIONS) {
-    const bucket = components[section];
-    if (!bucket) continue;
-    for (const name of Object.keys(bucket)) {
-      const canonical = `#/components/${section}/${name}`;
-      const target = pathMap[canonical];
-      if (target) {
-        map[canonical] = refRelative(fromFile, target);
-      }
-    }
-  }
-  return map;
-}
-
-function rewriteRefsForFile(obj, fromFile, internalMap) {
-  const clone = deepClone(obj);
-  walk(clone, (value, parent, key) => {
-    if (key !== '$ref' || typeof value !== 'string') return;
-    if (value.startsWith('#/components/')) {
-      parent[key] = internalMap[value] || value;
-    }
-  });
-  return clone;
 }
 
 function loadRegistry(sharedRoot) {
@@ -481,12 +503,6 @@ function ensureDir(dir) {
 
 function toPosix(p) {
   return p.split(path.sep).join('/');
-}
-
-function refRelative(fromFile, toFile) {
-  let rel = toPosix(path.relative(path.dirname(fromFile), toFile));
-  if (!rel.startsWith('.')) rel = `./${rel}`;
-  return rel;
 }
 
 module.exports = {

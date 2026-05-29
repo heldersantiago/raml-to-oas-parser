@@ -26,6 +26,7 @@ const fs   = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
 const { externalizeSpec } = require('./oas-externalize');
+const { resolveSecuritySchemes } = require('./security-schemes');
 
 // ── Parsing de argumentos ────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -120,6 +121,7 @@ async function convertFile(wap, filePath) {
 
     // 5. Aplica reusabilidade (dedup para components/$ref)
     const oasDoc = parseOasString(oasString);
+    const securityStats = resolveSecuritySchemes(oasDoc, abs);
     const reuseStats = applyReusability(oasDoc);
 
     // 6. Persiste (APIs completas → pasta com components externos)
@@ -132,13 +134,17 @@ async function convertFile(wap, filePath) {
       results.success.push(filePath);
       process.stdout.write(
         `✅  → ${path.relative(process.cwd(), extStats.mainFile)} ` +
-        `(reuse: ${reuseStats.replaced}, files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
+        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, ` +
+        `files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
       );
     } else {
       const outputString = serializeOas(oasDoc, opts.format);
       fs.writeFileSync(outFile, outputString, 'utf8');
       results.success.push(filePath);
-      process.stdout.write(`✅  → ${path.relative(process.cwd(), outFile)} (reuse: ${reuseStats.replaced} refs)\n`);
+      process.stdout.write(
+        `✅  → ${path.relative(process.cwd(), outFile)} ` +
+        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added})\n`
+      );
     }
 
   } catch (err) {
