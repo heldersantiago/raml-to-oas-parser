@@ -11,6 +11,39 @@ extends:
 
 rules:
 
+  # ── OAS 3.0 apenas (sem Swagger 2.0) ───────────────────────────────────────
+
+  oas3-no-swagger-2:
+    description: "Documentos não devem conter campo swagger 2.0"
+    message: "Campo 'swagger' detectado — output deve ser OpenAPI 3.0"
+    severity: error
+    given: "$"
+    then:
+      field: swagger
+      function: falsy
+
+  oas3-amf-fragment-not-2:
+    description: "Fragmentos AMF devem indicar 3.0 (OpenAPI), não 2.0 (legado RAML)"
+    message: "x-amf-fragmentType ainda referencia 2.0 — executar normalização OAS 3"
+    severity: error
+    given: "$..x-amf-fragmentType"
+    then:
+      function: pattern
+      functionOptions:
+        notMatch: "^2\\.0"
+
+  oas3-openapi-version-required:
+    description: "APIs com paths devem declarar openapi 3.x"
+    message: "Campo 'openapi' em falta ou inválido — usar 3.0.x"
+    severity: error
+    given: "$"
+    formats: ["oas3"]
+    then:
+      field: openapi
+      function: pattern
+      functionOptions:
+        match: "^3\\."
+
   # ── Regras obrigatórias para qualidade pós-migração ───────────────────────
 
   # Todos os schemas devem ter description (frequentemente perdida na conversão)

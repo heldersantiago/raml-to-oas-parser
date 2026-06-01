@@ -27,6 +27,15 @@ const path = require('path');
 const yaml = require('js-yaml');
 const { externalizeSpec } = require('./oas-externalize');
 const { resolveSecuritySchemes } = require('./security-schemes');
+const { syncJsonExamples } = require('./example-sync');
+const { outputFilePath, ramlToOutputRel } = require('./path-layout');
+const {
+  normalizeToOas3,
+  finalizeOas3Document,
+  validateOas3Document,
+  fragmentTitleFromPath,
+  schemaNameFromPath,
+} = require('./oas-normalize');
 
 // ── Parsing de argumentos ────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -46,7 +55,7 @@ function getArg(flag, def) {
 }
 
 // ── Resultado acumulado ──────────────────────────────────────────────────────
-const results = { success: [], warnings: [], failed: [] };
+const results = { success: [], warnings: [], failed: [], skipped: [], examples: [] };
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 async function main() {
@@ -86,15 +95,31 @@ async function main() {
     if (opts.failFast && results.failed.length > 0) break;
   }
 
+  syncExamplesFromInput();
+
   printSummary();
+}
+
+function syncExamplesFromInput() {
+  const exampleSync = syncJsonExamples(opts.input, opts.output);
+  results.examples = exampleSync.copied.map(e => e.output);
+
+  if (exampleSync.copied.length > 0) {
+    console.log(
+      `\n📎 Exemplos JSON: ${exampleSync.copied.length} ficheiro(s) copiado(s)` +
+      `, ${exampleSync.patchStats.patchedExamples} referência(s) externalValue` +
+      ` em ${exampleSync.patchStats.patchedFiles} documento(s)`
+    );
+    console.log(`   › Manifesto: ${path.relative(process.cwd(), exampleSync.manifestPath)}`);
+  }
 }
 
 // ── Converte um único ficheiro ───────────────────────────────────────────────
 async function convertFile(wap, filePath) {
-  const abs  = path.resolve(filePath);
-  const name = path.basename(filePath, '.raml');
-  const ext  = opts.format === 'json' ? 'json' : 'yaml';
-  const outFile = path.join(opts.output, `${name}.${ext}`);
+  const abs = path.resolve(filePath);
+  const ext = opts.format === 'json' ? 'json' : 'yaml';
+  const outFile = outputFilePath(abs, opts.input, opts.output, ext);
+  const apiRelDir = ramlToOutputRel(abs, opts.input);
 
   process.stdout.write(`⏳ ${path.relative(process.cwd(), abs)} ... `);
 
@@ -119,16 +144,46 @@ async function convertFile(wap, filePath) {
     // 4. Gera OAS 3.0
     const oasString = await wap.oas30.generateString(resolved);
 
-    // 5. Aplica reusabilidade (dedup para components/$ref)
-    const oasDoc = parseOasString(oasString);
+    // 5. Normaliza para OAS 3.0 (remove Swagger 2.0 / body RAML)
+    let oasDoc = parseOasString(oasString);
+
+    if (Array.isArray(oasDoc)) {
+      results.skipped.push({ file: filePath, reason: 'output-not-oas' });
+      process.stdout.write('⏭️  ignorado (output não é OAS)\n');
+      return;
+    }
+
+    const normalized = normalizeToOas3(oasDoc, {
+      title: fragmentTitleFromPath(abs),
+      schemaName: schemaNameFromPath(abs),
+      sourceRamlPath: abs,
+      schemeComponentName: path.basename(abs, '.raml'),
+    });
+
+    if (normalized.skipped || !normalized.doc) {
+      results.skipped.push({ file: filePath, reason: normalized.skipped || 'normalize-failed' });
+      process.stdout.write(`⏭️  ignorado (${normalized.skipped || 'sem OAS 3.0'})\n`);
+      return;
+    }
+
+    oasDoc = normalized.doc;
+
+    const oas3Issues = validateOas3Document(oasDoc);
+    if (oas3Issues.length > 0) {
+      results.warnings.push({ file: filePath, oas3Issues });
+    }
+
+    // 6. Aplica reusabilidade (dedup para components/$ref)
     const securityStats = resolveSecuritySchemes(oasDoc, abs);
     const reuseStats = applyReusability(oasDoc);
     const lintStats = applyLintFixes(oasDoc);
+    finalizeOas3Document(oasDoc);
+    const normStats = normalized.stats;
 
-    // 6. Persiste (APIs completas → pasta com components externos)
+    // 7. Persiste (APIs completas → pasta com components externos)
     if (opts.externalize && oasDoc.paths) {
       const extStats = externalizeSpec(oasDoc, {
-        apiName: name,
+        apiName: apiRelDir,
         outputDir: opts.output,
         format: opts.format,
       });
@@ -136,15 +191,18 @@ async function convertFile(wap, filePath) {
       process.stdout.write(
         `✅  → ${path.relative(process.cwd(), extStats.mainFile)} ` +
         `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, ` +
-        `lint: ${lintStats.fixed}, files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
+        `lint: ${lintStats.fixed}, oas3: swagger-${normStats.swaggerRemoved}/body-${normStats.bodyToContent}/sec-${normStats.securitySchemesNormalized}/amf-${normStats.amfFragmentTypeUpgraded || 0}, ` +
+        `files: ${extStats.filesWritten}, shared: ${extStats.sharedRefs})\n`
       );
     } else {
+      ensureDir(path.dirname(outFile));
       const outputString = serializeOas(oasDoc, opts.format);
       fs.writeFileSync(outFile, outputString, 'utf8');
       results.success.push(filePath);
       process.stdout.write(
         `✅  → ${path.relative(process.cwd(), outFile)} ` +
-        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, lint: ${lintStats.fixed})\n`
+        `(reuse: ${reuseStats.replaced}, security: ${securityStats.added}, ` +
+        `lint: ${lintStats.fixed}, oas3: swagger-${normStats.swaggerRemoved}/body-${normStats.bodyToContent}/amf-${normStats.amfFragmentTypeUpgraded || 0})\n`
       );
     }
 
@@ -169,7 +227,8 @@ function findRamlFiles(dir) {
       if (stat.isDirectory()) {
         walk(full);
       } else if (entry.endsWith('.raml') && !entry.startsWith('_')) {
-        // ignora ficheiros que começam com _ (fragments/libraries auxiliares)
+        // NamedExamples RAML: exemplos já sincronizados como JSON em examples/
+        if (full.includes(`${path.sep}examples${path.sep}`)) continue;
         files.push(full);
       }
     }
@@ -196,6 +255,8 @@ function printSummary() {
   console.log('  Resumo da conversão');
   console.log('══════════════════════════════════════════');
   console.log(`  ✅ Sucesso  : ${results.success.length}`);
+  console.log(`  📎 Exemplos : ${results.examples.length} JSON`);
+  console.log(`  ⏭️  Ignorados: ${results.skipped.length}`);
   console.log(`  ⚠️  Avisos  : ${results.warnings.length}`);
   console.log(`  ❌ Falhas   : ${results.failed.length}`);
 
@@ -229,9 +290,20 @@ function serializeOas(doc, format) {
 
 function parseOasString(oasString) {
   try {
-    return JSON.parse(oasString);
+    const parsed = JSON.parse(oasString);
+    if (typeof parsed === 'string') {
+      try {
+        return JSON.parse(parsed);
+      } catch {
+        const nested = yaml.load(parsed);
+        if (nested && typeof nested === 'object') return nested;
+      }
+    }
+    return parsed;
   } catch {
-    throw new Error('Output OAS não está em JSON válido; não foi possível aplicar reusabilidade.');
+    const fromYaml = yaml.load(oasString);
+    if (fromYaml && typeof fromYaml === 'object') return fromYaml;
+    throw new Error('Output OAS não está em JSON/YAML válido; não foi possível processar.');
   }
 }
 

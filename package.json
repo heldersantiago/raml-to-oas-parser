@@ -8,6 +8,7 @@
     "refactor": "node scripts/refactor-components.js --input ./oas-output",
     "refactor:dry": "node scripts/refactor-components.js --input ./oas-output --dry-run",
     "externalize": "node scripts/oas-externalize.js",
+    "sync:examples": "node scripts/example-sync.js --input ./apis --output ./oas-output",
     "lint": "spectral lint './oas-output/**/openapi.yaml' --ruleset spectral/.spectral.yaml",
     "lint:warn": "spectral lint './oas-output/**/openapi.yaml' --ruleset spectral/.spectral.yaml --fail-severity warn",
     "download:anypoint": "node scripts/download-anypoint-project.js",

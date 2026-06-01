@@ -32,6 +32,7 @@ const {
   buildAnypointHeaders,
   apiBaseUrl,
 } = require('./anypoint-common');
+const { listZipEntries } = require('./example-sync');
 
 loadEnvFile(path.join(__dirname, '..', '.env'));
 
@@ -64,11 +65,14 @@ function createZip(inputDir, zipPath) {
   ensureDir(path.dirname(absZip));
   if (fs.existsSync(absZip)) fs.unlinkSync(absZip);
 
-  const parentDir = path.dirname(absInput);
-  const folderName = path.basename(absInput);
+  const entries = listZipEntries(absInput);
+  if (entries.length === 0) {
+    throw new Error(`Directório de input vazio: ${absInput}`);
+  }
 
-  execFileSync('zip', ['-r', absZip, folderName], {
-    cwd: parentDir,
+  // Conteúdo de oas-output na raiz do ZIP (sem pasta oas-output/)
+  execFileSync('zip', ['-r', absZip, ...entries], {
+    cwd: absInput,
     stdio: 'inherit',
   });
 
