@@ -23,19 +23,17 @@
 const fs   = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');     // npm install js-yaml
+const { getArg } = require('./anypoint-common');
+const { walkFiles } = require('./fs-utils');
+const { fingerprint } = require('./object-utils');
 
 const args = process.argv.slice(2);
 const opts = {
-  singleFile: getArg('--file', null),
-  input:      getArg('--input', './output'),
+  singleFile: getArg(args, '--file', null),
+  input:      getArg(args, '--input', './output'),
   dryRun:     args.includes('--dry-run'),
-  minRefs:    parseInt(getArg('--min-refs', '2'), 10),
+  minRefs:    parseInt(getArg(args, '--min-refs', '2'), 10),
 };
-
-function getArg(flag, def) {
-  const i = args.indexOf(flag);
-  return i !== -1 && args[i + 1] ? args[i + 1] : def;
-}
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 async function main() {
@@ -203,20 +201,6 @@ function forEachOperation(spec, fn) {
   }
 }
 
-function fingerprint(obj) {
-  return JSON.stringify(sortKeys(obj));
-}
-
-function sortKeys(obj) {
-  if (Array.isArray(obj)) return obj.map(sortKeys);
-  if (obj && typeof obj === 'object') {
-    return Object.fromEntries(
-      Object.keys(obj).sort().map(k => [k, sortKeys(obj[k])])
-    );
-  }
-  return obj;
-}
-
 function parameterComponentName(p) {
   const base = toPascalCase(`${p.in || 'param'}-${p.name || 'unknown'}`);
   return base;
@@ -229,31 +213,16 @@ function toPascalCase(str) {
 }
 
 function findOasFiles(dir) {
-  if (!fs.existsSync(dir)) {
-    console.error(`❌  Directório não encontrado: ${dir}`); process.exit(1);
-  }
-  const files = [];
-
-  function walk(current) {
-    for (const entry of fs.readdirSync(current)) {
-      const full = path.join(current, entry);
-      const stat = fs.statSync(full);
-      if (stat.isDirectory()) {
-        if (entry === '_shared' || entry === 'components') continue;
-        walk(full);
-      } else if (
-        (entry === 'openapi.yaml' || entry === 'openapi.json') ||
-        ((entry.endsWith('.yaml') || entry.endsWith('.json')) &&
-          !entry.startsWith('conversion-report') &&
-          !full.includes(`${path.sep}components${path.sep}`))
-      ) {
-        files.push(full);
-      }
-    }
-  }
-
-  walk(dir);
-  return files;
+  return walkFiles(dir, {
+    onMissingRoot: 'exit',
+    shouldSkipDir: (name) => name === '_shared' || name === 'components',
+    testFile: (entry, full) =>
+      entry === 'openapi.yaml' ||
+      entry === 'openapi.json' ||
+      ((entry.endsWith('.yaml') || entry.endsWith('.json')) &&
+        !entry.startsWith('conversion-report') &&
+        !full.includes(`${path.sep}components${path.sep}`)),
+  });
 }
 
 main().catch(err => {

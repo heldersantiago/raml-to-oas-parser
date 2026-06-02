@@ -28,6 +28,15 @@ const yaml = require('js-yaml');
 const { externalizeSpec } = require('./oas-externalize');
 const { resolveSecuritySchemes } = require('./security-schemes');
 const { syncJsonExamples } = require('./example-sync');
+const { getArg } = require('./anypoint-common');
+const { ensureDir, findRamlFiles } = require('./fs-utils');
+const { isUnderSkippedPath } = require('./input-skip');
+const {
+  walk,
+  isInlineObject,
+  fingerprint,
+  deepClone,
+} = require('./object-utils');
 const { outputFilePath, ramlToOutputRel } = require('./path-layout');
 const {
   normalizeToOas3,
@@ -40,19 +49,14 @@ const {
 // ── Parsing de argumentos ────────────────────────────────────────────────────
 const args = process.argv.slice(2);
 const opts = {
-  input:    getArg('--input',  './apis'),
-  output:   getArg('--output', './output'),
-  format:   getArg('--format', 'yaml'),
+  input:    getArg(args, '--input',  './apis'),
+  output:   getArg(args, '--output', './output'),
+  format:   getArg(args, '--format', 'yaml'),
   validate: args.includes('--validate'),
   failFast: args.includes('--fail-fast'),
-  singleFile: getArg('--file', null),
+  singleFile: getArg(args, '--file', null),
   externalize: !args.includes('--no-externalize'),
 };
-
-function getArg(flag, def) {
-  const i = args.indexOf(flag);
-  return i !== -1 && args[i + 1] ? args[i + 1] : def;
-}
 
 // ── Resultado acumulado ──────────────────────────────────────────────────────
 const results = { success: [], warnings: [], failed: [], skipped: [], examples: [] };
@@ -122,6 +126,12 @@ async function convertFile(wap, filePath) {
   const apiRelDir = ramlToOutputRel(abs, opts.input);
 
   process.stdout.write(`⏳ ${path.relative(process.cwd(), abs)} ... `);
+
+  if (isUnderSkippedPath(abs)) {
+    results.skipped.push({ file: filePath, reason: 'exchange-modules' });
+    process.stdout.write('⏭️  ignorado (exchange_modules)\n');
+    return;
+  }
 
   try {
     // 1. Parse
@@ -211,34 +221,6 @@ async function convertFile(wap, filePath) {
     process.stdout.write(`❌  ERRO\n`);
     console.error(`     › ${err.message}\n`);
   }
-}
-
-// ── Utilitários ──────────────────────────────────────────────────────────────
-function findRamlFiles(dir) {
-  if (!fs.existsSync(dir)) {
-    console.error(`❌  Directório não encontrado: ${dir}`);
-    process.exit(1);
-  }
-  const files = [];
-  function walk(current) {
-    for (const entry of fs.readdirSync(current)) {
-      const full = path.join(current, entry);
-      const stat = fs.statSync(full);
-      if (stat.isDirectory()) {
-        walk(full);
-      } else if (entry.endsWith('.raml') && !entry.startsWith('_')) {
-        // NamedExamples RAML: exemplos já sincronizados como JSON em examples/
-        if (full.includes(`${path.sep}examples${path.sep}`)) continue;
-        files.push(full);
-      }
-    }
-  }
-  walk(dir);
-  return files;
-}
-
-function ensureDir(dir) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
 function extractValidationMessages(report) {
@@ -587,39 +569,6 @@ function forEachOperation(spec, fn) {
       if (op) fn(opPath, method, op, pathItem);
     }
   }
-}
-
-function walk(value, visitor, parent = null, key = null) {
-  visitor(value, parent, key);
-  if (Array.isArray(value)) {
-    value.forEach((child, idx) => walk(child, visitor, value, idx));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    Object.entries(value).forEach(([k, v]) => walk(v, visitor, value, k));
-  }
-}
-
-function isInlineObject(obj) {
-  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && !obj.$ref);
-}
-
-function fingerprint(obj) {
-  return JSON.stringify(sortKeys(obj));
-}
-
-function sortKeys(obj) {
-  if (Array.isArray(obj)) return obj.map(sortKeys);
-  if (obj && typeof obj === 'object') {
-    return Object.fromEntries(
-      Object.keys(obj).sort().map(k => [k, sortKeys(obj[k])])
-    );
-  }
-  return obj;
-}
-
-function deepClone(obj) {
-  return JSON.parse(JSON.stringify(obj));
 }
 
 function sanitizeName(str) {

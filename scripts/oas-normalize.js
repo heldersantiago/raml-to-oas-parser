@@ -6,6 +6,7 @@
 'use strict';
 
 const path = require('path');
+const { walk } = require('./object-utils');
 const {
   normalizeDocumentSecuritySchemes,
   wrapSecuritySchemeFragment,
@@ -366,17 +367,6 @@ function hasSwagger2Body(obj, seen = new Set()) {
   }
 
   return Object.values(obj).some(v => hasSwagger2Body(v, seen));
-}
-
-function walk(value, visitor, parent = null, key = null) {
-  visitor(value, parent, key);
-  if (Array.isArray(value)) {
-    value.forEach((child, idx) => walk(child, visitor, value, idx));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    Object.entries(value).forEach(([k, v]) => walk(v, visitor, value, k));
-  }
 }
 
 function fragmentTitleFromPath(filePath) {

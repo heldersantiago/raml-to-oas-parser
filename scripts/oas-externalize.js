@@ -21,6 +21,14 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+const { getArg } = require('./anypoint-common');
+const { ensureDir, toPosix } = require('./fs-utils');
+const {
+  walk,
+  isInlineObject,
+  fingerprint,
+  deepClone,
+} = require('./object-utils');
 
 const COMPONENT_SECTIONS = [
   'schemas',
@@ -445,37 +453,6 @@ function forEachOperation(spec, fn) {
   }
 }
 
-function walk(value, visitor, parent = null, key = null) {
-  visitor(value, parent, key);
-  if (Array.isArray(value)) {
-    value.forEach((child, idx) => walk(child, visitor, value, idx));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    Object.entries(value).forEach(([k, v]) => walk(v, visitor, value, k));
-  }
-}
-
-function isInlineObject(obj) {
-  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && !obj.$ref);
-}
-
-function fingerprint(obj) {
-  return JSON.stringify(sortKeys(obj));
-}
-
-function sortKeys(obj) {
-  if (Array.isArray(obj)) return obj.map(sortKeys);
-  if (obj && typeof obj === 'object') {
-    return Object.fromEntries(Object.keys(obj).sort().map(k => [k, sortKeys(obj[k])]));
-  }
-  return obj;
-}
-
-function deepClone(obj) {
-  return JSON.parse(JSON.stringify(obj));
-}
-
 function sanitizeName(str) {
   if (!str || typeof str !== 'string') return '';
   const clean = str
@@ -497,14 +474,6 @@ function uniqueName(base, existing) {
   return `${initial}${i}`;
 }
 
-function ensureDir(dir) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
-
-function toPosix(p) {
-  return p.split(path.sep).join('/');
-}
-
 module.exports = {
   externalizeSpec,
   COMPONENT_SECTIONS,
@@ -512,14 +481,9 @@ module.exports = {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  const input = getArg('--file', null);
-  const outputDir = getArg('--output', './oas-output');
-  const apiName = getArg('--name', input ? path.basename(input, path.extname(input)) : 'api');
-
-  function getArg(flag, def) {
-    const i = args.indexOf(flag);
-    return i !== -1 && args[i + 1] ? args[i + 1] : def;
-  }
+  const input = getArg(args, '--file', null);
+  const outputDir = getArg(args, '--output', './oas-output');
+  const apiName = getArg(args, '--name', input ? path.basename(input, path.extname(input)) : 'api');
 
   if (!input) {
     console.error('Uso: node oas-externalize.js --file ./oas-output/my-api.yaml [--output ./oas-output]');

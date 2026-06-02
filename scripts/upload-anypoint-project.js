@@ -32,7 +32,7 @@ const {
   buildAnypointHeaders,
   apiBaseUrl,
 } = require('./anypoint-common');
-const { listZipEntries } = require('./example-sync');
+const { ensureDir, listZipEntries } = require('./fs-utils');
 
 loadEnvFile(path.join(__dirname, '..', '.env'));
 
@@ -49,10 +49,6 @@ const opts = {
   organizationId: getArg(args, '--organization-id', process.env.ANYPOINT_ORGANIZATION_ID),
   skipZip: args.includes('--skip-zip'),
 };
-
-function ensureDir(dir) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
 
 function createZip(inputDir, zipPath) {
   const absInput = path.resolve(inputDir);

@@ -8,29 +8,19 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+const { getArg } = require('./anypoint-common');
+const { ensureDir, toPosix, walkFiles, listZipEntries, SKIP_ZIP_NAMES } = require('./fs-utils');
+const { isSkippedDirName } = require('./input-skip');
+const { walk, fingerprint } = require('./object-utils');
 
 const OAS_YAML_NAMES = new Set(['openapi.yaml', 'openapi.json']);
-const SKIP_ZIP_NAMES = new Set(['.DS_Store', 'Thumbs.db']);
 
 function findJsonExampleFiles(rootDir) {
-  const absRoot = path.resolve(rootDir);
-  const files = [];
-
-  function walk(current) {
-    if (!fs.existsSync(current)) return;
-    for (const entry of fs.readdirSync(current)) {
-      const full = path.join(current, entry);
-      const stat = fs.statSync(full);
-      if (stat.isDirectory()) {
-        walk(full);
-      } else if (entry.endsWith('.json') && full.includes(`${path.sep}examples${path.sep}`)) {
-        files.push(full);
-      }
-    }
-  }
-
-  walk(absRoot);
-  return files.sort();
+  return walkFiles(rootDir, {
+    shouldSkipDir: (name) => isSkippedDirName(name),
+    testFile: (entry, full) =>
+      entry.endsWith('.json') && full.includes(`${path.sep}examples${path.sep}`),
+  }).sort();
 }
 
 function copyJsonExamples(inputDir, outputDir) {
@@ -104,28 +94,12 @@ function externalizeInlineExamples(outputDir, copiedEntries) {
 }
 
 function findOasDocuments(rootDir) {
-  const files = [];
-  const absRoot = path.resolve(rootDir);
-
-  function walk(current) {
-    for (const entry of fs.readdirSync(current)) {
-      const full = path.join(current, entry);
-      const stat = fs.statSync(full);
-      if (stat.isDirectory()) {
-        walk(full);
-        continue;
-      }
-      if (
-        OAS_YAML_NAMES.has(entry) ||
-        (entry.endsWith('.yaml') && !entry.startsWith('.'))
-      ) {
-        files.push(full);
-      }
-    }
-  }
-
-  if (fs.existsSync(absRoot)) walk(absRoot);
-  return files;
+  return walkFiles(rootDir, {
+    shouldSkipDir: (name) => isSkippedDirName(name),
+    testFile: (entry) =>
+      OAS_YAML_NAMES.has(entry) ||
+      (entry.endsWith('.yaml') && !entry.startsWith('.')),
+  });
 }
 
 function patchDocumentExamples(doc, fileDir, outputRoot, index) {
@@ -186,43 +160,6 @@ function syncJsonExamples(inputDir, outputDir) {
   return { copied, patchStats, manifestPath };
 }
 
-function fingerprint(obj) {
-  return JSON.stringify(sortKeys(obj));
-}
-
-function sortKeys(obj) {
-  if (Array.isArray(obj)) return obj.map(sortKeys);
-  if (obj && typeof obj === 'object') {
-    return Object.fromEntries(
-      Object.keys(obj).sort().map(k => [k, sortKeys(obj[k])])
-    );
-  }
-  return obj;
-}
-
-function ensureDir(dir) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
-
-function toPosix(p) {
-  return p.split(path.sep).join('/');
-}
-
-function walk(value, visitor, parent = null, key = null) {
-  visitor(value, parent, key);
-  if (Array.isArray(value)) {
-    value.forEach((child, idx) => walk(child, visitor, value, idx));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    Object.entries(value).forEach(([k, v]) => walk(v, visitor, value, k));
-  }
-}
-
-function listZipEntries(inputDir) {
-  return fs.readdirSync(path.resolve(inputDir)).filter(name => !SKIP_ZIP_NAMES.has(name));
-}
-
 module.exports = {
   findJsonExampleFiles,
   copyJsonExamples,
@@ -233,13 +170,8 @@ module.exports = {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
-  function getArg(flag, def) {
-    const i = args.indexOf(flag);
-    return i !== -1 && args[i + 1] ? args[i + 1] : def;
-  }
-
-  const input = getArg('--input', './apis');
-  const output = getArg('--output', './oas-output');
+  const input = getArg(args, '--input', './apis');
+  const output = getArg(args, '--output', './oas-output');
   const result = syncJsonExamples(input, output);
   console.log(JSON.stringify({
     copied: result.copied.length,

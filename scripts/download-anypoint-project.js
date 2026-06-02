@@ -33,6 +33,7 @@ const {
   buildAnypointHeaders,
   apiBaseUrl,
 } = require('./anypoint-common');
+const { ensureDir } = require('./fs-utils');
 
 loadEnvFile(path.join(__dirname, '..', '.env'));
 
@@ -67,10 +68,6 @@ function projectApiBaseUrl() {
 
 function encodeFilePath(filePath) {
   return encodeURIComponent(filePath);
-}
-
-function ensureDir(dir) {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
 async function apiFetch(url) {
